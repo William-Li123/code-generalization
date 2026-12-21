@@ -46,8 +46,15 @@ def plan(config, manifest_path, output, seeds, eval_seed, template_date, include
     datetime.strptime(template_date, '%d %b %Y')
     if not seeds or len(seeds) != len(set(seeds)):
         raise ValueError('Supply unique training random states')
-    if set(config) - {'models', 'arms', 'training', 'evaluation', 'data_root', 'gpus'}:
+    if set(config) - {'models', 'arms', 'training', 'evaluation', 'data_root', 'gpus', 'torchrun'}:
         raise ValueError('Unexpected top-level configuration key')
+    if not isinstance(config.get('torchrun', False), bool):
+        raise ValueError('torchrun must be a boolean')
+    prefix = [sys.executable, '-m', 'experiments.category_sft.entry']
+    train_prefix = prefix
+    if config.get('torchrun'):
+        train_prefix = [sys.executable, '-m', 'torch.distributed.run', '--standalone',
+                        '--nproc_per_node=1', '--module', 'experiments.category_sft.entry']
     manifest = load(manifest_path)
     eval_options = dict(config.get('evaluation', {}))
     tasks = eval_options.setdefault('tasks', list(TASKS))
@@ -66,10 +73,14 @@ def plan(config, manifest_path, output, seeds, eval_seed, template_date, include
     jobs = []
     for key, model in config['models'].items():
         safe_name(key)
-        if set(model) != {'path', 'prompt_mode', 'learning_rate'}:
+        if set(model) - {'pin_template_date'} != {'path', 'prompt_mode', 'learning_rate'}:
             raise ValueError('Each model needs path, prompt_mode and learning_rate')
         if model['prompt_mode'] not in ('native', 'plain') or float(model['learning_rate']) <= 0:
             raise ValueError('Invalid model training options')
+        pin_date = model.get('pin_template_date', True)
+        if not isinstance(pin_date, bool):
+            raise ValueError('pin_template_date must be a boolean')
+        date_args = ['--template-date', template_date] if pin_date else ['--native-template-date']
         model_path = external(model['path'])
         if not model_path.is_dir():
             raise ValueError('A locally prepared model directory is required')
@@ -85,7 +96,6 @@ def plan(config, manifest_path, output, seeds, eval_seed, template_date, include
         for seed, arm in selections:
             safe_name(arm)
             root = output / key / ('base' if seed is None else f'run_{seed}') / arm
-            prefix = [sys.executable, '-m', 'experiments.category_sft.entry']
             train = None
             train_file = None
             if seed is not None:
@@ -93,12 +103,12 @@ def plan(config, manifest_path, output, seeds, eval_seed, template_date, include
                 train_file = (manifest_path.parent / rec['path']).resolve()
                 if manifest_path.parent not in train_file.parents or sha256(train_file) != rec['sha256']:
                     raise ValueError('Arm path or prepared-data hash mismatch')
-                train = prefix + ['train', '--template-date', template_date,
+                train = train_prefix + ['train', *date_args,
                     '--model-key', key, '--model-path', str(model_path), '--train-file', str(train_file),
                     '--output-dir', str(root / 'train'), '--seed', str(seed), '--prompt-mode', model['prompt_mode'],
                     '--learning-rate', str(model['learning_rate']), '--save-resume', '--resume']
                 train += options(config.get('training', {}), TRAIN_OPTIONS)
-            evaluate = prefix + ['eval', '--template-date', template_date,
+            evaluate = prefix + ['eval', *date_args,
                 '--model-name', f'{key}__{arm}', '--base-model-path', str(model_path),
                 '--output-dir', str(root / 'eval'), '--data-root', str(data_root), '--seed', str(eval_seed)]
             if train:

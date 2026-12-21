@@ -9,10 +9,13 @@ from .common import REPO_ROOT
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('phase', choices=['train', 'eval'])
-    p.add_argument('--template-date', required=True, help='Native template date, formatted DD Mon YYYY')
+    dates = p.add_mutually_exclusive_group(required=True)
+    dates.add_argument('--template-date', help='Native template date, formatted DD Mon YYYY')
+    dates.add_argument('--native-template-date', action='store_true', help='Leave the tokenizer unmodified')
     args, remaining = p.parse_known_args()
-    from .template import install
-    install(args.template_date)
+    if args.template_date is not None:
+        from .template import install
+        install(args.template_date)
     if args.phase == 'train':
         import transformers
         if transformers.__version__ == '4.52.4':
@@ -31,7 +34,12 @@ def main():
         self_test()  # Fail before loading a model if isolation is unavailable.
 
         def isolated(script, timeout_seconds=8):
-            rc, out, err = run_python(script, timeout_seconds)
+            # The evaluator catches Exception per answer. Infrastructure failures
+            # must stop the job before a misleading metric can be recorded.
+            try:
+                rc, out, err = run_python(script, timeout_seconds)
+            except (OSError, RuntimeError) as exc:
+                raise SystemExit(f'Isolated executor unavailable: {exc}') from exc
             return rc == 0, 'timeout' if rc == 124 else (out + '\n' + err).strip()
 
         module.run_python = isolated
