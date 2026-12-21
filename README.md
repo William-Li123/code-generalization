@@ -94,12 +94,71 @@ The example exposes four lanes without using four-rank DDP for a single arm.
 This command runs inside an already allocated machine or cluster job; it does
 not create an ACP allocation.
 
-Native templates receive the same caller-supplied date during training and
-evaluation. The Transformers resume-tail compatibility patch applies only to its
-explicitly supported version and only within the running Python process.
+By default, native templates receive the same caller-supplied date during
+training and evaluation. The Transformers resume-tail compatibility patch
+applies only to its explicitly supported version and only within the running
+Python process.
 Completed outputs are checked before reuse. Incomplete training checkpoints
 are rejected, and partial evaluation is not silently resumed or overwritten.
 Runtime manifests are written only to the external output directory.
+
+## Single-label control for category overlap
+
+This control tests whether category effects persist when each problem has
+exactly one label. It keeps the training budget at 1,706 rows per arm. The ten
+single-category arms use distinct problems within each arm except for greedy
+search and optimization. That pool has 975 eligible IDs, so 731 of them occur
+twice. The balanced mixture draws 170 or 171 distinct IDs per category from
+the selected singles. It never samples the repeated copies.
+
+Use the training fields above and a disjoint validation file with problem IDs.
+Supply a CSV with `problem_id`, `primary_category` and `overlap_count`. Only
+listed IDs with a count of one are eligible. Omit `--labels` if the training
+file already contains the counts. Build one manifest and reuse it for every
+model and training seed.
+
+```bash
+python -m experiments.category_sft.single_label \
+  --source "$TRAIN_FILE" --labels "$LABELS_FILE" --validation "$VALIDATION_FILE" \
+  --output-dir "$PREPARED_DIR" --seed "$SAMPLING_RANDOM_STATE"
+python evaluation/prepare_standard11.py --offline \
+  --source-root "$BENCHMARK_SOURCE" --output-dir "$BENCHMARK_ROOT"
+```
+
+Use a separate environment for this control. The core versions were Python
+3.10.21, PyTorch 2.7.1, Transformers 5.10.2, PEFT 0.19.1, Datasets 4.7.0,
+Accelerate 1.13.0, NumPy 1.26.4, pandas 2.3.3 and PyArrow 24.0.0. Leave
+`math-verify` uninstalled to use the same math scoring fallback. The isolation
+requirements below still apply.
+
+Copy `configs/single_label_run.example.json` to `$RUN_CONFIG`, set the six
+model paths, set `data_root` to `$BENCHMARK_ROOT` and select the available
+GPUs. The configuration launches one training process per job with torchrun.
+Only Llama 3.2 uses the fixed template date. Use three distinct training seeds
+and one fixed evaluation seed across all runs.
+
+```bash
+python -m experiments.category_sft.run \
+  --config "$RUN_CONFIG" --manifest "$PREPARED_DIR/manifest.json" \
+  --output-dir "$RUN_OUTPUT" --seeds "$TRAIN_SEED_1" "$TRAIN_SEED_2" "$TRAIN_SEED_3" \
+  --eval-seed "$EVAL_RANDOM_STATE" --template-date '22 Sep 2026' --include-base
+```
+
+Inspect the plan before adding `--execute`. Six models, eleven arms and three
+seeds give 198 training runs with evaluations. The plan also evaluates each
+untuned model once. To reuse existing verified baselines, omit `--include-base`
+and supply their output root via `--base-dir` in the summary command.
+
+```bash
+python -m experiments.category_sft.summarize_single_label \
+  --config "$RUN_CONFIG" --output-dir "$RUN_OUTPUT" \
+  --seeds "$TRAIN_SEED_1" "$TRAIN_SEED_2" "$TRAIN_SEED_3" \
+  --eval-seed "$EVAL_RANDOM_STATE" > "$RUN_OUTPUT/summary.json"
+```
+
+The summary verifies metric digests and task counts. It reports scores as
+fractions and changes from each model's baseline in percentage points. Task
+means weight benchmarks equally. The ten-category mean excludes the mixture.
 
 ## Evaluation warning
 
